@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <title>Token Display</title>
+  <style>
+    body { font-family: Arial, sans-serif; background: #121212; color: #fff; text-align: center; margin: 0; padding: 16px; }
+    .box { max-width: 360px; margin: auto; }
+    .bt-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; background: #1e1e1e; border-radius: 12px; padding: 10px 12px; margin-bottom: 12px; }
+    .bt-status { font-size: 13px; color: #f87171; font-weight: bold; text-align: left; }
+    .bt-status.ok { color: #4ade80; }
+    .bt-btn { padding: 9px 14px; font-size: 14px; font-weight: bold; border: none; border-radius: 8px; background: #2563eb; color: #fff; cursor: pointer; }
+    .bt-btn.connected { background: #1f8b4c; }
+    .label { font-size: 12px; color: #aaa; margin-bottom: 4px; letter-spacing: 1px; }
+    .active { font-size: 38px; font-weight: bold; color: #ff4d4d; background: #1e1e1e; border-radius: 12px; padding: 12px; margin-bottom: 12px; letter-spacing: 2px; word-break: break-word; }
+    .msg-row { display: flex; gap: 6px; margin-bottom: 10px; }
+    input { flex: 1; font-size: 16px; padding: 11px; border: none; border-radius: 10px; background: #262626; color: #fff; min-width: 0; }
+    .sm-btn { padding: 11px 12px; font-size: 14px; font-weight: bold; border: none; border-radius: 10px; color: #fff; cursor: pointer; }
+    .typed { font-size: 26px; min-height: 34px; background: #262626; border-radius: 8px; padding: 6px; margin-bottom: 10px; letter-spacing: 4px; }
+    .row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 9px; margin-bottom: 10px; }
+    button { font-size: 20px; font-weight: bold; padding: 14px 0; border: none; border-radius: 10px; background: #2e2e2e; color: #fff; cursor: pointer; }
+    button:active { background: #4a4a4a; }
+    .green { background: #1f8b4c; }
+    .blue { background: #2563eb; }
+    .orange { background: #d97706; }
+    .red { background: #b91c1c; }
+    .purple { background: #7c3aed; }
+    .saved-box { background: #1b1b1b; border-radius: 12px; padding: 10px; margin-top: 12px; text-align: left; }
+    .preset-item { display: flex; gap: 6px; margin-top: 8px; }
+    .preset-play { flex: 1; font-size: 15px; padding: 10px 12px; text-align: left; background: #2a2a2a; border-radius: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .preset-del { width: 42px; font-size: 16px; padding: 10px 0; background: #7f1d1d; border-radius: 8px; }
+    .empty { font-size: 13px; color: #777; text-align: center; padding: 8px 0; }
+  </style>
+</head>
+<body>
+  <div class="box">
+    <div class="bt-bar">
+      <div class="bt-status" id="btStatus">Disconnected</div>
+      <button class="bt-btn" id="btBtn" onclick="connectBLE()">CONNECT</button>
+    </div>
+
+    <div class="label">NOW SHOWING</div>
+    <div class="active" id="active">---</div>
+
+    <div class="msg-row">
+      <input id="customText" type="text" maxlength="95" placeholder="Type text (Abc / A1)...">
+      <button class="sm-btn green" onclick="sendText()">SHOW</button>
+      <button class="sm-btn purple" onclick="saveText()">SAVE</button>
+    </div>
+
+    <div class="row">
+      <button class="blue" onclick="sendCmd('NEXT')">NEXT +1</button>
+      <button class="orange" onclick="sendCmd('FLASH')">FLASH</button>
+      <button class="red" onclick="sendCmd('CLEAR')">CLEAR</button>
+    </div>
+
+    <div class="typed" id="typed">---</div>
+
+    <div class="row">
+      <button onclick="addDigit('1')">1</button>
+      <button onclick="addDigit('2')">2</button>
+      <button onclick="addDigit('3')">3</button>
+      <button onclick="addDigit('4')">4</button>
+      <button onclick="addDigit('5')">5</button>
+      <button onclick="addDigit('6')">6</button>
+      <button onclick="addDigit('7')">7</button>
+      <button onclick="addDigit('8')">8</button>
+      <button onclick="addDigit('9')">9</button>
+      <button onclick="delDigit()">DEL</button>
+      <button onclick="addDigit('0')">0</button>
+      <button class="green" onclick="callTyped()">CALL</button>
+    </div>
+
+    <div class="saved-box">
+      <div class="label">SAVED TEXTS (TAP TO SHOW)</div>
+      <div id="presetList"></div>
+    </div>
+  </div>
+
+  <script>
+    const SERVICE_UUID = '4fafc201-1fb5-459e-8fcc-c5c9c331914b';
+    const CMD_UUID     = 'beb5483e-36e1-4688-b7f5-ea07361b26a8';
+    const STATUS_UUID  = '1c95d5e3-d8f7-413a-bf3d-7a2e5d7be87e';
+
+    let bleDevice = null;
+    let cmdChar = null;
+    let statusChar = null;
+    let isReconnecting = false;
+    let buf = "";
+
+    const encoder = new TextEncoder();
+    const decoder = new TextDecoder();
+
+    function setStatus(text, ok) {
+      const el = document.getElementById('btStatus');
+      const btn = document.getElementById('btBtn');
+      el.textContent = text;
+      el.className = ok ? 'bt-status ok' : 'bt-status';
+      btn.textContent = ok ? 'CONNECTED' : 'CONNECT';
+      btn.className = ok ? 'bt-btn connected' : 'bt-btn';
+    }
+
+    function updateActive(val) {
+      document.getElementById('active').textContent = val === "" ? "---" : val;
+    }
+
+    async function setupGatt() {
+      const server = await bleDevice.gatt.connect();
+      const service = await server.getPrimaryService(SERVICE_UUID);
+      cmdChar = await service.getCharacteristic(CMD_UUID);
+      statusChar = await service.getCharacteristic(STATUS_UUID);
+
+      await statusChar.startNotifications();
+      statusChar.addEventListener('characteristicvaluechanged', e => {
+        updateActive(decoder.decode(e.target.value));
+      });
+
+      const currentVal = await statusChar.readValue();
+      updateActive(decoder.decode(currentVal));
+      setStatus('Connected to TokenDisplay', true);
+    }
+
+    async function connectBLE() {
+      if (!navigator.bluetooth) {
+        alert('Web Bluetooth is not supported here. Please open this page in Google Chrome on Android.');
+        return;
+      }
+      try {
+        setStatus('Connecting...', false);
+        bleDevice = await navigator.bluetooth.requestDevice({
+          filters: [{ services: [SERVICE_UUID] }]
+        });
+        bleDevice.addEventListener('gattserverdisconnected', onDisconnected);
+        await setupGatt();
+      } catch (err) {
+        setStatus('Disconnected', false);
+      }
+    }
+
+    async function tryAutoReconnect() {
+      if (!bleDevice || bleDevice.gatt.connected || isReconnecting) return false;
+      isReconnecting = true;
+      setStatus('Reconnecting...', false);
+      try {
+        await setupGatt();
+        isReconnecting = false;
+        return true;
+      } catch (err) {
+        isReconnecting = false;
+        setStatus('Disconnected (Tap Connect)', false);
+        return false;
+      }
+    }
+
+    function onDisconnected() {
+      setStatus('Reconnecting...', false);
+      setTimeout(() => { tryAutoReconnect(); }, 1000);
+    }
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && bleDevice && !bleDevice.gatt.connected) {
+        tryAutoReconnect();
+      }
+    });
+
+    async function sendCmd(cmd) {
+      if (!bleDevice) {
+        alert('Tap CONNECT first to pair with TokenDisplay.');
+        return;
+      }
+      if (!bleDevice.gatt.connected) {
+        const ok = await tryAutoReconnect();
+        if (!ok) return;
+      }
+      try {
+        await cmdChar.writeValue(encoder.encode(cmd));
+      } catch (err) {
+        setStatus('Send failed — Reconnecting...', false);
+        await tryAutoReconnect();
+      }
+    }
+
+    function updateTyped() {
+      document.getElementById('typed').textContent = buf === "" ? "---" : buf;
+    }
+    function addDigit(d) {
+      if (buf.length < 3) { buf += d; updateTyped(); }
+    }
+    function delDigit() {
+      buf = buf.slice(0, -1); updateTyped();
+    }
+    function callTyped() {
+      if (buf === "") return;
+      sendCmd('SET:' + buf);
+      buf = "";
+      updateTyped();
+    }
+    function sendText() {
+      const box = document.getElementById('customText');
+      const val = box.value.trim();
+      if (val === "") return;
+      sendCmd('SET:' + val);
+      box.value = "";
+    }
+
+    // Permanent Saved Texts (stored in Chrome localStorage on the phone)
+    function loadPresets() {
+      try { return JSON.parse(localStorage.getItem('token_presets_v1') || '[]'); }
+      catch { return []; }
+    }
+    function savePresets(list) {
+      localStorage.setItem('token_presets_v1', JSON.stringify(list));
+    }
+    function renderPresets() {
+      const list = loadPresets();
+      const el = document.getElementById('presetList');
+      el.innerHTML = "";
+      if (!list.length) {
+        el.innerHTML = '<div class="empty">No saved texts yet. Type above and tap SAVE.</div>';
+        return;
+      }
+      list.forEach((txt, idx) => {
+        const row = document.createElement('div');
+        row.className = 'preset-item';
+        const playBtn = document.createElement('button');
+        playBtn.className = 'preset-play';
+        playBtn.textContent = txt;
+        playBtn.onclick = () => sendCmd('SET:' + txt);
+        const delBtn = document.createElement('button');
+        delBtn.className = 'preset-del';
+        delBtn.textContent = '×';
+        delBtn.onclick = () => {
+          const updated = loadPresets();
+          updated.splice(idx, 1);
+          savePresets(updated);
+          renderPresets();
+        };
+        row.appendChild(playBtn);
+        row.appendChild(delBtn);
+        el.appendChild(row);
+      });
+    }
+    function saveText() {
+      const box = document.getElementById('customText');
+      const val = box.value.trim();
+      if (val === "") return;
+      const list = loadPresets();
+      if (list.length < 15) {
+        list.push(val);
+        savePresets(list);
+        renderPresets();
+      }
+      box.value = "";
+    }
+
+    document.getElementById('customText').addEventListener('keydown', e => {
+      if (e.key === 'Enter') sendText();
+    });
+
+    renderPresets();
+  </script>
+</body>
+</html>
